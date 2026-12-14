@@ -3,14 +3,16 @@ import src.healpix.hp_models as models
 import numpy as np
 from matplotlib.colors import ListedColormap, BoundaryNorm
 from scipy.stats import binned_statistic 
+from src.lat_lon.lat_lon_utils import transect_box
 import cartopy.feature as cfeature
+from cartopy.mpl.ticker import LongitudeFormatter, LatitudeFormatter
+import cartopy.crs as ccrs
+import src.regions as regions
 
 def apply_plot_style(): 
     """
     Consistently format plots using rcparams
     """
-
-
     plt.rcParams.update({
         'font.family': 'sans-serif',
         'font.sans-serif': ['Arial'],
@@ -44,8 +46,8 @@ def apply_plot_style():
         'legend.handlelength': 2, 
         'legend.handletextpad': 0.5, 
         'legend.frameon': False,
-        'savefig.format': 'pdf', 
-        'savefig.dpi': 300, 
+        'savefig.format': 'png', 
+        'savefig.dpi': 600, 
         'savefig.bbox': 'tight'
     })
 
@@ -87,23 +89,8 @@ def match_colorbar_to_axes(fig, cbar, axs, orientation='vertical',
         cbar_y       = y_min + (total_height - cbar_height) / 2
         cbar.ax.set_position([cbar_x, cbar_y, height, cbar_height]) 
 
-def plot_var_setup(region='wam'): 
-    """
-    Wrapper to make code to set variables for plotting
-    at the start of files shorter 
 
-    OUTPUT: 
-    model_names, region_cfg, colors
-
-    """
-    models_dict = models.models_name_dict
-    model_names = list(models_dict.keys())
-    region_cfg = models.REGIONS[f'{region}']
-    colors = [models.models_name_dict[mname]['color'] for mname in model_names]
-
-    return model_names, region_cfg, colors
-
-def label_subplots(axs, x_offset=-0.1, y_offset=1.02):
+def label_subplots(axs, x_offset=-0.1, y_offset=1.02, start='a', **kwargs):
     """
     Labels subplots with a), b), c) etc. positioned outside the top left of each axis.
     
@@ -111,17 +98,21 @@ def label_subplots(axs, x_offset=-0.1, y_offset=1.02):
     x_offset: horizontal position relative to axes (negative = to the left)
     y_offset: vertical position relative to axes (>1 = above)
     """
+    import string
     axs_flat = np.array(axs).flatten()
-    fontsize = plt.rcParams['axes.titlesize']
-    
+    # fontsize = plt.rcParams['axes.titlesize']
+    first = ord(start.lower()) - ord('a') if isinstance(start, str) else int(start)
+
     for i, ax in enumerate(axs_flat):
-        label = f'{chr(97 + i)})'  # a), b), c) ...
-        ax.text(x_offset, y_offset, label,
+        n = first + i 
+        if n >= 26: 
+            raise ValueError(f'Ran out of letters: label index {n} is past [z]')
+        # label = f'{chr(97 + i)})'  # a), b), c) ...
+        ax.text(x_offset, y_offset, f'{string.ascii_lowercase[n]})',
                 transform=ax.transAxes,
                 fontweight='bold',
-                fontsize=fontsize,
                 ha='left',
-                va='bottom')
+                va='bottom', **kwargs)
 
 def centre_legend_above(fig, axs, ncols=4, y_offset=1.02, **legend_kwargs):
     """
@@ -225,6 +216,25 @@ def format_jointdist_axis_labelling(subfigs):
         ax.xaxis.label.set_visible(False)
 
     return joint_axes_list, marg_x_axes_list, marg_y_axes_list
+
+def stacked_map_figure(n, lon1, lon2, lat1, lat2, W=7.0,
+                       left=0.07, right=0.98, title_h=0.28, gap=0.18,
+                       cbar_h=0.9, top=0.1):
+    AR = (lon2 - lon1) / (lat2 - lat1)
+    w_ax = (right - left) * W            # axes width, inches
+    h_ax = w_ax / AR                     # axes height, inches (true geometry)
+    H = top + n * (h_ax + title_h + gap) + cbar_h
+    fig = plt.figure(figsize=(W, H))
+    proj = ccrs.PlateCarree()
+    axes = []
+    for i in range(n):
+        y_top = H - top - i * (h_ax + title_h + gap) - title_h
+        ax = fig.add_axes([left, (y_top - h_ax) / H, right - left, h_ax / H],
+                          projection=proj)
+        ax.set_extent([lon1, lon2, lat1, lat2], crs=proj)
+        axes.append(ax)
+    cax = fig.add_axes([left, 0.3 / H, right - left, 0.18 / H])   # wide, thin bar
+    return fig, axes, cax
 
 def invert_axes(axs): 
     axs.invert_xaxis()
@@ -386,9 +396,12 @@ def add_map_features(ax):
     ax.add_feature(cfeature.BORDERS, linewidth=0.3)
     
     gl = ax.gridlines(draw_labels=True, linewidth=0.3, color="grey", alpha=0.6)
-    gl.top_labels = gl.right_labels = gl.bottom_labels = gl.left_labels =  False
+    ax.xaxis.set_major_formatter(LongitudeFormatter())
+    ax.yaxis.set_major_formatter(LatitudeFormatter())
+    # gl.top_labels = gl.right_labels = gl.bottom_labels = gl.left_labels =  False 
+    gl.top_labels = gl.right_labels = False
 
-def diurnal_cycle_cmap(): 
+def diurnal_harmonic_phase_cmap(): 
 
     colors = [
     "#b61df0",  # purple
@@ -410,3 +423,36 @@ def diurnal_cycle_cmap():
     norm = BoundaryNorm(bounds, cmap.N)
 
     return cmap, norm
+
+from matplotlib.colors import ListedColormap, BoundaryNorm
+
+def diurnal_harmonic_amp_cmap():
+
+    levels = [0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
+    colors = ['#f0e6e0', '#dbb0a5', '#d0806a', '#c0404a',   # 0.5-3
+              '#f08a3c', '#f5b050', '#ffe21a', '#dfe8a0',   # 3-8
+              '#a8cf6a', '#2fa6d0', '#8cd0f0', '#b8c4e8',   # 8-16
+              '#7a84b8', '#26418f', '#cc2e8c', '#e8409c']   # 16-24
+    cmap = ListedColormap(colors).with_extremes(under='#ffffff', over='#e8a0c0')
+    norm = BoundaryNorm(levels, ncolors=cmap.N)
+    return cmap, norm
+
+
+
+
+def hov_orog_figure(nrows, ncols, figsize=(18, 14), hspace=0.25, ratio=4): 
+    """nrows x ncols Hovmoller panels, each with orography cross section
+    Returns fig, hov_axes, orog_axes as 2D arrays with shape (nrows, ncols)
+    """
+    fig, axs = plt.subplots(
+        2*nrows, ncols, figsize=figsize, sharex='col', squeeze=False, 
+        gridspec_kw={'height_ratios': [ratio, 1] * nrows, 'hspace': hspace})
+    hov, orog = axs[0::2], axs[1::2]
+    for a in hov.flat[1:]: 
+        a.sharey(hov.flat[0])
+    return fig, hov, orog
+
+def draw_box(ax, lon0, lat0, bearing, length_km, width_km, **kw): 
+    lo, la = transect_box(lon0, lat0, bearing, length_km, width_km)
+    ax.plot(lo, la, transform=ccrs.PlateCarree(), **kw)
+    ax.plot(lon0, lat0, '*', transform=ccrs.PlateCarree(), color=kw.get('color', 'k'))
