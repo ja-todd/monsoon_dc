@@ -1,20 +1,24 @@
 import pandas as pd 
 import numpy as np 
 import src.healpix.hp_utils as utils
+from src.lat_lon.lat_lon_utils import cache_dir
 import xarray as xr 
+import os, functools, hashlib
 
-monthDict={1:'Jan',
-           2:'Feb',
-           3:'Mar',
-           4:'Apr',
-                  5:'May',
-                    6:'Jun',
-                      7:'Jul',
-                        8:'Aug',
-                          9:'Sep',
-                            10:'Oct',
-                              11:'Nov',
-                                12:'Dec'}
+monthDict = {
+    1: {'month': 'Jan', 'days': 31},
+    2: {'month': 'Feb', 'days': 28},
+    3: {'month': 'Mar', 'days': 31},
+    4: {'month': 'Apr', 'days': 30},
+    5: {'month': 'May', 'days': 31},
+    6: {'month': 'Jun', 'days': 30},
+    7: {'month': 'Jul', 'days': 31},
+    8: {'month': 'Aug', 'days': 31},
+    9: {'month': 'Sep', 'days': 30},
+    10: {'month': 'Oct', 'days': 31},
+    11: {'month': 'Nov', 'days': 30},
+    12: {'month': 'Dec', 'days': 31}
+}
 
 
 def format_plot_names(months): 
@@ -114,22 +118,44 @@ def build_dataset_cache(model_names, region_cfg, months:list, zoom:int, time_res
     return ds_cache
 
 
+def disk_cache(suffix, var=None): 
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(get_da, name, *args, **kw): 
+            key = '_'.join(str(a) for a in (*args, *kw.values()))
+            key = key.replace(' ', '').replace('/', '-')
+            if len(key) > 150: 
+                key = hashlib.md5(key.encode()).hexdigest()
+            tag = f'{suffix}-{var}' if var else suffix
+            f = f'{cache_dir}/{name}_{tag}_{key}.nc'
+            if os.path.exists(f): 
+                return xr.open_dataarray(f).load()
+            os.makedirs(cache_dir, exist_ok=True)
+            out = fn(get_da(), *args, **kw)
+            out = out.rename(var or out.name or 'data')
+            out.to_netcdf(f + '.tmp')
+            os.rename(f + '.tmp', f)
+            return out 
+        return wrapper 
+    return deco
+
+
+
 def first_harmonic(da, dim='hour'): 
     N = da.sizes[dim]
-
-    c1 = xr.apply_ufunc(
-        lambda x: np.fft.rfft(x, axis=1)[..., 1], 
-        da, 
-        input_core_dims=[[dim]],
-        dask='parallelized', 
-        output_dtypes=[complex]
-    )
+    n = xr.DataArray(np.arange(N), dims=dim)
+    c1 = (da * np.exp(-2j * np.pi * n/N)).sum(dim)
     amp = 2 * np.abs(c1) / N 
-    phase = (-np.angle(c1) * 24 / (2 * np.pi)) % 24
+    angle = np.arctan2(c1.imag, c1.real)
+    phase = (-angle * 24 / (2 * np.pi)) % 24
 
     return amp, phase
 
+def reorder_sims(model_names, sims_dict, reorder): 
+    reordered_mnames = [model_names[i] for i in reorder]
+    reordered_sims = [list(sims_dict.keys())[i] for i in reorder]
 
+    return reordered_mnames, reordered_sims
   
 def lat_section(da, lon_min, lon_max, lat_bins):
         """time mean, longitude-sector mean, binned in latitude -> (pressure, lat_bins)"""
