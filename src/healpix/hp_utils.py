@@ -487,4 +487,13 @@ def find_below_threshold_run(arr, threshold=4e4, min_length=3):
     return np.nan
 
 
-    
+def zonal_mean(lat, field, area=None, bins=128): 
+    "lat, field: 1D arrays over cells. area=None assumes equal-area"
+    w = np.ones_like(field,dtype=float) if area is None else np.asarray(area)
+    valid = np.isfinite(field)
+    edges = np.linspace(-90, 90, bins+1)
+    num, _ = np.histogram(lat[valid], bins=edges, weights=(w*field)[valid])
+    den, _ = np.histogram(lat[valid], bins=edges, weights=w[valid])
+
+    with np.errstate(invalid='ignore', divide='ignore'): 
+        return 0.5 * (edges[1:] + edges[:-1]), num / den    
