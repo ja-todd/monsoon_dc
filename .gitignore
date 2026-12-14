@@ -4,5 +4,10 @@ notebooks
 figs
 __pycache__/
 *.py[cod]
-slurm
+slurm*
 *.ipynb
+api_requests
+*.log
+*.pid
+*.nc
+*.png

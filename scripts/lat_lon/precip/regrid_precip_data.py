@@ -7,7 +7,8 @@ from src.lat_lon.lat_lon_utils import sims_dict
 
 
 
-imerg_base = '/gws/ssde/j25a/ncas_climate/vol1/users/jtodd/data/imerg7India_sfc_30m/raw'
+# imerg_base = '/gws/ssde/j25a/ncas_climate/vol1/users/jtodd/data/imerg7India_sfc_30m/raw'
+imerg_base = '/gws/ssde/j25a/ncas_climate/vol1/users/jtodd/data/imerg7_LON-41_106_LAT-1_41_sfc_30m/raw'
 model_base = "/gws/ssde/j25a/ncas_climate/vol1/users/jtodd/data/glm"
 
 start_print, end_print = '20200601', '20200930'
@@ -18,7 +19,7 @@ imerg_grid_file = f'{imerg_base}/ppt_sfc_20200601.nc'
 
 names = ll.get_sim_ids(sims_dict)
 base_dir = model_base
-region = "INDIA"
+region = "TROPICS"
 start_print, end_print = "20200601", "20200930"
 
 # any one IMERG daily file; only its grid is used
