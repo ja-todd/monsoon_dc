@@ -1,8 +1,8 @@
 import xarray as xr 
 import numpy as np 
 import matplotlib.pyplot as plt 
-import src.hp_models as models 
-import src.hp_utils as utils 
+import src.healpix.hp_models as models 
+import src.healpix.hp_utils as utils 
 import src.plot_utils as p_utils 
 import earthkit.plots as ekp
 import cartopy.crs as ccrs 
@@ -131,8 +131,6 @@ def get_days_from_date(n_days):
                                date + pd.Timedelta(days=n_days))
     
     return date_range.date
-
-
 
 
 def pseudo_onset_plot(region_cfg, dates_list, p_levels, central_dates, surrounding_days:int): 
@@ -363,12 +361,8 @@ def stacked_winds(region_cfg, p_levels, months):
     plt.close()
 
    
-
-
 def to_p(da, p_new):
         return da.sortby('pressure').interp(pressure=p_new).values
-
-
 
 def vertical_structure_season(region_cfg, low_lat, high_lat, lon_bounds:list, lat_spacing=1, months=[6, 7, 8, 9]): 
     """
@@ -445,7 +439,6 @@ def vertical_structure_season(region_cfg, low_lat, high_lat, lon_bounds:list, la
     
     cb = fig.colorbar(cf, ax=axs).set_label('u [m s$^{-1}$]')
     plt.savefig(f'figs/{region_name}_{season_string}_vertical_structure')
-
 
 
 def plot_along_angled_transect(ds, start_latitudes, target_lons, zoom): 
