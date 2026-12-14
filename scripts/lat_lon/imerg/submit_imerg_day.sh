@@ -2,14 +2,14 @@
 #SBATCH --account=mcs_prime
 #SBATCH --ntasks=1
 #SBATCH --job-name=imerg_extract 
-#SBATCH --array=0-12
+#SBATCH --array=0-121%10
 #SBATCH --time=00:20:00
 #SBATCH --mem=3G
 #SBATCH --cpus-per-task=1
 #SBATCH --partition=standard
 #SBATCH --qos=high
-#SBATCH --output=slurm/output/%j.out
-#SBATCH --error=slurm/output/%j.err
+#SBATCH --output=slurm/output/%A_%a.out
+#SBATCH --error=slurm/output/%A_%a.err
 
 
 echo "HOME=$HOME"
