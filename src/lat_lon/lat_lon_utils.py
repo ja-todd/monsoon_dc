@@ -5,7 +5,10 @@ from pathlib import Path
 from iris.util import equalise_attributes
 import xarray as xr 
 import numpy as np 
-
+import os
+import src.lat_lon.lat_lon_utils as ll
+from pyproj import CRS, Transformer
+from scipy.interpolate import griddata
 
 
 DY3DIR = Path('/gws/ssde/j25b/kscale/DYAMOND3_reruns') 
@@ -113,43 +116,69 @@ def load_sim_timerange(siminfo, start=None, end=None, streams=None,
 ##############################
 
 def slanted_mask(da, start, end, width, lat='latitude', lon='longitude'): 
-    lon0, lat0 = start 
-    lon1, lat1 = end 
-    dx = ((lon1 - lon0 + 180) % 360) - 180  # lon difference between end points
-    dy = lat1 - lat0                        # lat difference between end points
-    length = np.hypot(dx, dy)               # straight-line length in deg
-    ux, uy = dx / length, dy / length       # unit vector along the path
+    """width in km; start/end are (lon, lat) in degrees."""
+    lon0, lat0 = start
+    crs = CRS.from_proj4(
+        f"+proj=aeqd +lat_0={lat0} +lon_0={lon0} +datum=WGS84 +units=m +no_defs"
+    )
+    tr = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    x1, y1 = tr.transform(*end)
+    length = np.hypot(x1, y1)
+    if length == 0:
+        raise ValueError("Start and end must differ.")
+    ux, uy = x1 / length, y1 / length
 
-    ### cuts the rectangle down to rectangle containing the strip of (eventually slanted) \
-    ### cells
-    half = width / 2 
-    pad  = half + 0.5 
-
-
-    lat_v = da[lat].values 
-    lon_v = da[lon].values
-
-    rel_lon = ((lon_v - lon0 + 180) % 360) - 180
-    rel_lat = lat_v - lat0
-
-
-    RL, RT = np.meshgrid(rel_lon, rel_lat)
-    
-    s = RL * ux + RT * uy 
-    t = -RL * uy + RT * ux
-    mask = (s >=0) & (s <= length) & (t >= -half) & (t < half)
-
+    LON, LAT = np.meshgrid(da[lon].values, da[lat].values)
+    X, Y = tr.transform(LON, LAT)
+    # s is the along coord (parallel to transect);
+    #  t the across coordinate (perpendicular to transect)
+    s, t = X * ux + Y * uy, -X * uy + Y * ux
+    mask = (s >= 0) & (s <= length) & (np.abs(t) < width * 500)
     coords = {lat: da[lat], lon: da[lon]}
-    mask_da = xr.DataArray(mask, dims=(lat, lon), coords=coords)
-    s_da = xr.DataArray(s, dims=(lat, lon), coords=coords)
-    t_da = xr.DataArray(t, dims=(lat, lon), coords=coords)    
-
-    out = da.where(mask_da)
-
-    return out.assign_coords(along=s_da, across=t_da)
+    out = da.where(xr.DataArray(mask, dims=(lat, lon), coords=coords))
+    return out.assign_coords(
+        along=( (lat, lon), s / 1000),
+        across=((lat, lon), t / 1000)
+    ), length / 1000
 
 
 
+def transect(da, lon0, lat0, bearing, length_km, width_km,
+              step_km=10, lat='latitude', lon='longitude'): 
+    """
+    Sample da on an (across, along) grid. bearing: degrees clockwise from north of 
+    the along-transect direction. Returns da with dims (..., across, along)
+    """
+    crs = CRS.from_proj4(f'+proj=aeqd +lat_0={lat0} +lon_0={lon0} +datum=WGS84 +units=m')
+    inv = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    th = np.deg2rad(bearing)  ## angle theta
+    ux, uy = np.sin(th), np.cos(th)
+
+    s = np.arange(0, length_km + step_km, step_km)
+    t = np.arange(-width_km / 2, width_km/2 + step_km, step_km)
+    s = xr.DataArray(s, dims='along', coords={'along': s})
+    t = xr.DataArray(t, dims='across', coords={'across': t})
+
+    X = (s*ux - t*uy) * 1000
+    Y = (s*uy + t*ux) * 1000
+    lo, la = inv.transform(X.values, Y.values)
+    lo = xr.DataArray(lo, dims=X.dims, coords=X.coords)
+    la = xr.DataArray(la, dims=X.dims, coords=X.coords)
+
+    return da.interp({lat:la, lon:lo}).transpose(..., 'across', 'along')
+
+def transect_box(lon0, lat0, bearing, length_km, width_km, n=50): 
+    crs = CRS.from_proj4(f'+proj=aeqd +lat_0={lat0} +lon_0={lon0} +datum=WGS84 +units=m')
+    inv = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+    th = np.deg2rad(bearing)  ## angle theta
+    ux, uy = np.sin(th), np.cos(th)
+    L, h = length_km, width_km / 2
+    s = np.r_[np.linspace(0, L, n), np.full(n, L), np.linspace(L, 0, n), np.zeros(n)]
+    t = np.r_[np.full(n, -h), np.linspace(-h, h, n), np.full(n, h), np.linspace(h, -h, n)]
+    X = (s * ux - t * uy) * 1000 
+    Y = (s * uy + t * ux) * 1000
+
+    return inv.transform(X, Y)
 
 def get_orography(sim_id): 
     """sim_id needs to contain the gaussian grid number of the simulation made in
@@ -175,3 +204,136 @@ def latitude_mean(m, lat1, lat2):
     b = m.sel(latitude=slice(lat1, lat2))
     w = np.cos(np.deg2rad(b.latitude))
     return b.weighted(w).mean('latitude')
+
+
+def get_precip(p): 
+    da = xr.open_dataset(p, chunks={'time': 240}).precipitation 
+
+    return da * 3600 if '/raw/' in p else da
+
+def get_uwind(u, p_level=975): 
+    da = xr.open_dataset(u, chunks={'time': 240}).ua
+
+    return da.sel(pressure=p_level) 
+
+
+##############################################
+#####   CACHE ############
+##############################################
+
+user = 'jtjasmin'
+cache_dir = f'/home/users/{user}/monsoon_dc/data/cache/'
+
+def cached_precip(da, name, lat0, lat1, lon0, lon1):
+    f = f'{cache_dir}/{name}_{lat0}_{lat1}_{lon0}_{lon1}.nc'
+    if os.path.exists(f): 
+        return xr.open_dataarray(f).load()
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+
+    
+def cached_time_mean(get_da, name, lon1, lon2, factor, start, end, months=None): 
+    os.makedirs(cache_dir, exist_ok=True)
+    mtag = 'allm' if months is None else 'm' + '-'.join(f'{m:02d}' for m in sorted(months))
+    f = f'{cache_dir}/{name}_{lon1}_{lon2}_{start}_{end}_{mtag}_tmean.nc'
+    if os.path.exists(f): 
+        return xr.open_dataarray(f).load()
+    da = get_da().sel(longitude=slice(lon1, lon2))
+    if months is not None: 
+        da = da.sel(time=da.time.dt.month.isin(months))
+    m = time_mean(da, lon1, lon2, factor)
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+
+    return m
+
+
+def cached_lon_time_mean(da, name, longitudes, latitudes, start_print, end_print): 
+    lon1, lon2 = longitudes 
+    lat1, lat2 = latitudes
+    os.makedirs(cache_dir, exist_ok=True)
+    f = f'{cache_dir}/{name}_LAT{lat1}_{lat2}_'\
+        f'LON{lon1}_{lon2}_{start_print}_{end_print}_lon-hovmoller.nc'
+    if os.path.exists(f): 
+            return xr.open_dataarray(f).load()
+    m = da
+
+    m.name = 'precipitation'
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+
+def cached_monthly_mean(get_da, name, lon1, lon2, factor, start, end, months=None): 
+    os.makedirs(cache_dir, exist_ok=True)
+    mtag = 'allm' if months is None else 'm' + '-'.join(f'{m:02d}' for m in sorted(months))
+    f = f'{cache_dir}/{name}_{lon1}_{lon2}_{start}_{end}_{mtag}_monthly.nc'
+    if os.path.exists(f): 
+        return xr.open_dataarray(f).load()
+    da = get_da().sel(longitude=slice(lon1, lon2))
+    if months is not None: 
+        da = da.sel(time=da.time.dt.month.isin(months))
+    m = (da.groupby('time.month').mean('time') * factor).load()
+    m.name = 'precipitation'
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+
+    return m
+
+def cached_daily_mean(get_da, name, lon1, lon2, factor, start, end, months=None): 
+    os.makedirs(cache_dir, exist_ok=True)
+    mtag = 'allm' if months is None else 'm' + '-'.join(f'{m:02d}' for m in sorted(months))
+    f = f'{cache_dir}/{name}_{lon1}_{lon2}_{start}_{end}_{mtag}_daily.nc'
+    if os.path.exists(f): 
+        return xr.open_dataarray(f).load()
+    da = get_da().sel(longitude=slice(lon1, lon2))
+    if months is not None: 
+        da = da.sel(time=da.time.dt.month.isin(months))
+    m = (da.groupby('time.day').mean('time') * factor).load()
+    m.name = 'precipitation'
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+
+    return m
+
+
+def cached_monthly_3h_diurnal(da, name, lon1, lon2, start_print, end_print, months): 
+    os.makedirs(cache_dir, exist_ok=True)
+    f = f'{cache_dir}/{name}_{lon1}_{lon2}_{start_print}_{end_print}_3h_diurnal_cycle.nc'
+    if os.path.exists(f): 
+        return xr.open_dataarray(f).load()
+    subset = da.sel(longitude=slice(lon1, lon2))
+    subset = subset.sel(time=subset.time.dt.hour.isin(range(0, 24, 3)))
+
+    out = []
+
+    for mon in months: 
+        s = subset.sel(time=subset.time.dt.month==mon)
+        out.append(s.groupby('time.hour').mean('time'))
+    m = xr.concat(out, dim=xr.DataArray(months, dims='month', name='month')).load()
+    
+    m.name = 'precipitation'
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+    return m
+
+
+
+def cached_monthly_1h_diurnal(get_da, name, lon1, lon2, start_print, end_print, months): 
+    os.makedirs(cache_dir, exist_ok=True)
+    f = f'{cache_dir}/{name}_{lon1}_{lon2}_{start_print}_{end_print}_1h_diurnal_cycle.nc'
+    if os.path.exists(f): 
+        return xr.open_dataarray(f).load()
+    da = get_da()
+    subset = da.sel(longitude=slice(lon1, lon2))
+    subset = subset.sel(time=subset.time.dt.hour.isin(range(0, 24, 1)))
+
+    out = []
+
+    for mon in months: 
+        s = subset.sel(time=subset.time.dt.month==mon)
+        out.append(s.groupby('time.hour').mean('time'))
+    m = xr.concat(out, dim=xr.DataArray(months, dims='month', name='month')).load()
+    
+    m.name = 'precipitation'
+    m.to_netcdf(f + '.tmp')
+    os.rename(f + '.tmp', f)
+    return m
