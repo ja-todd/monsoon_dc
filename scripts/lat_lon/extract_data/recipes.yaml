@@ -1,0 +1,42 @@
+precip:
+  name: precipitation
+  stream: b
+  time: mean
+  sources:
+    - [m01s05i216]                # precipitation_flux (total), where the model has it
+    - [m01s04i203, m01s04i204]    # else stratiform rain + snow
+
+u_pl:
+  name: x_wind
+  stream: c
+  time: any
+  sources:
+    - [m01s15i201]
+
+v_pl:
+  name: y_wind
+  stream: c
+  time: any
+  sources:
+    - [m01s15i202]
+
+q_pl:
+  name: specific_humidity
+  stream: c
+  time: any
+  sources:
+    - [m01s30i205]
+
+w_pl:
+  name: upward_air_velocity
+  stream: c
+  time: any
+  sources:
+    - [m01s15i242]
+
+t_pl:                             # UNVERIFIED: stream d, levels and frequency unchecked
+  name: air_temperature
+  stream: d
+  time: any
+  sources:
+    - [m01s16i203]
